@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Simulations</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg: #0d0d14;
+      --panel: #13131f;
+      --border: #2a2a3e;
+      --accent: #7c6af7;
+      --accent2: #4fc3f7;
+      --text: #e2e2f0;
+      --muted: #6b6b8a;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    header {
+      padding: 12px 24px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      background: var(--panel);
+      flex-shrink: 0;
+    }
+
+    header h1 {
+      font-size: 1.1rem;
+      font-weight: 600;
+      color: var(--accent);
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+    }
+
+    nav {
+      display: flex;
+      gap: 6px;
+    }
+
+    nav button {
+      background: none;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 6px 16px;
+      border-radius: 20px;
+      cursor: pointer;
+      font-size: 0.85rem;
+      transition: all 0.2s;
+    }
+
+    nav button:hover { border-color: var(--accent); color: var(--text); }
+    nav button.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+
+    #info {
+      margin-left: auto;
+      font-size: 0.78rem;
+      color: var(--muted);
+      max-width: 340px;
+      text-align: right;
+      line-height: 1.4;
+    }
+
+    main {
+      flex: 1;
+      position: relative;
+      overflow: hidden;
+    }
+
+    canvas {
+      display: none;
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    canvas.active { display: block; }
+
+    #controls {
+      position: absolute;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 10px;
+    }
+
+    #controls button {
+      background: rgba(13,13,20,0.85);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 7px 18px;
+      border-radius: 20px;
+      cursor: pointer;
+      font-size: 0.82rem;
+      backdrop-filter: blur(8px);
+      transition: all 0.2s;
+    }
+    #controls button:hover { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>Simulations</h1>
+  <nav>
+    <button class="active" data-sim="boids">Boids</button>
+    <button data-sim="life">Life</button>
+    <button data-sim="gravity">Gravity</button>
+    <button data-sim="waves">Waves</button>
+    <button data-sim="pendulum">Pendulum</button>
+  </nav>
+  <div id="info">Flocking — 300 agents follow simple rules: separation, alignment, cohesion.</div>
+</header>
+
+<main>
+  <canvas id="boids"></canvas>
+  <canvas id="life"></canvas>
+  <canvas id="gravity"></canvas>
+  <canvas id="waves"></canvas>
+  <canvas id="pendulum"></canvas>
+  <div id="controls"></div>
+</main>
+
+<script>
+/* ─── Utility ──────────────────────────────────────────────────────────── */
+const $ = id => document.getElementById(id);
+const TAU = Math.PI * 2;
+function rnd(a, b) { return a + Math.random() * (b - a); }
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+/* ─── Sim registry ──────────────────────────────────────────────────────── */
+const sims = {};
+let activeSim = null;
+
+function registerSim(name, { desc, controls, init, resize, update, draw, destroy }) {
+  sims[name] = { desc, controls: controls || [], init, resize, update, draw, destroy: destroy || (() => {}) };
+}
+
+/* ─── Router ─────────────────────────────────────────────────────────────── */
+const infoEl   = $('info');
+const ctrlsEl  = $('controls');
+
+function startSim(name) {
+  if (activeSim) {
+    cancelAnimationFrame(sims[activeSim]._raf);
+    sims[activeSim].destroy();
+    document.getElementById(activeSim).classList.remove('active');
+  }
+  activeSim = name;
+  const sim = sims[name];
+  const canvas = document.getElementById(name);
+  canvas.classList.add('active');
+  canvas.width  = canvas.offsetWidth;
+  canvas.height = canvas.offsetHeight;
+  infoEl.textContent = sim.desc;
+
+  // build controls
+  ctrlsEl.innerHTML = '';
+  (sim.controls || []).forEach(({ label, fn }) => {
+    const btn = document.createElement('button');
+    btn.textContent = label;
+    btn.onclick = () => fn(sim._state, canvas);
+    ctrlsEl.appendChild(btn);
+  });
+
+  sim._state = sim.init(canvas);
+
+  function loop() {
+    sim._state = sim.update(sim._state, canvas) || sim._state;
+    sim.draw(sim._state, canvas);
+    sim._raf = requestAnimationFrame(loop);
+  }
+  loop();
+}
+
+document.querySelectorAll('nav button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    startSim(btn.dataset.sim);
+  });
+});
+
+window.addEventListener('resize', () => {
+  if (!activeSim) return;
+  const canvas = document.getElementById(activeSim);
+  canvas.width  = canvas.offsetWidth;
+  canvas.height = canvas.offsetHeight;
+  const sim = sims[activeSim];
+  if (sim.resize) sim._state = sim.resize(sim._state, canvas) || sim._state;
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+   1. BOIDS
+══════════════════════════════════════════════════════════════════════════ */
+registerSim('boids', {
+  desc: 'Flocking — 300 agents follow simple rules: separation, alignment, cohesion.',
+  controls: [
+    { label: 'Reset', fn: (s, c) => { Object.assign(s, initBoids(c)); } }
+  ],
+  init(canvas) {
+    return initBoids(canvas);
+  },
+  update(s, canvas) {
+    const W = canvas.width, H = canvas.height;
+    const { boids, cfg } = s;
+    for (const b of boids) {
+      let sx=0,sy=0, ax=0,ay=0, cx=0,cy=0, cnt=0, scnt=0;
+      for (const o of boids) {
+        if (o === b) continue;
+        const dx = o.x - b.x, dy = o.y - b.y;
+        const d = Math.sqrt(dx*dx+dy*dy);
+        if (d < cfg.sep) { sx -= dx/d; sy -= dy/d; scnt++; }
+        if (d < cfg.view) {
+          ax += o.vx; ay += o.vy;
+          cx += o.x;  cy += o.y;
+          cnt++;
+        }
+      }
+      let fx=0, fy=0;
+      if (scnt) { fx += sx/scnt * cfg.wSep; fy += sy/scnt * cfg.wSep; }
+      if (cnt)  {
+        fx += (ax/cnt - b.vx) * cfg.wAli;
+        fy += (ay/cnt - b.vy) * cfg.wAli;
+        fx += (cx/cnt - b.x)  * cfg.wCoh * 0.01;
+        fy += (cy/cnt - b.y)  * cfg.wCoh * 0.01;
+      }
+      // mouse attraction
+      if (s.mx !== null) {
+        const mdx = s.mx - b.x, mdy = s.my - b.y;
+        const md = Math.sqrt(mdx*mdx+mdy*mdy)+1;
+        fx += (mdx/md) * 0.4;
+        fy += (mdy/md) * 0.4;
+      }
+      b.vx += fx; b.vy += fy;
+      const spd = Math.sqrt(b.vx*b.vx+b.vy*b.vy);
+      if (spd > cfg.maxSpd) { b.vx = b.vx/spd*cfg.maxSpd; b.vy = b.vy/spd*cfg.maxSpd; }
+      if (spd < cfg.minSpd && spd > 0) { b.vx = b.vx/spd*cfg.minSpd; b.vy = b.vy/spd*cfg.minSpd; }
+      b.x = (b.x + b.vx + W) % W;
+      b.y = (b.y + b.vy + H) % H;
+    }
+  },
+  draw(s, canvas) {
+    const ctx = canvas.getContext('2d');
+    const W = canvas.width, H = canvas.height;
+    ctx.fillStyle = 'rgba(13,13,20,0.25)';
+    ctx.fillRect(0,0,W,H);
+    for (const b of s.boids) {
+      const angle = Math.atan2(b.vy, b.vx);
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.rotate(angle);
+      ctx.beginPath();
+      ctx.moveTo(7, 0);
+      ctx.lineTo(-4, 3);
+      ctx.lineTo(-4, -3);
+      ctx.closePath();
+      ctx.fillStyle = b.color;
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+});
+
+function initBoids(canvas) {
+  const W = canvas.width, H = canvas.height;
+  const N = 300;
+  const palette = ['#7c6af7','#4fc3f7','#81ecec','#a29bfe','#74b9ff'];
+  const boids = Array.from({length:N}, () => ({
+    x: rnd(0,W), y: rnd(0,H),
+    vx: rnd(-2,2), vy: rnd(-2,2),
+    color: palette[Math.floor(Math.random()*palette.length)]
+  }));
+  const cfg = { sep:28, view:70, maxSpd:3.5, minSpd:1.5, wSep:1.6, wAli:0.08, wCoh:1.0 };
+  const state = { boids, cfg, mx: null, my: null };
+  canvas.onmousemove = e => {
+    const r = canvas.getBoundingClientRect();
+    state.mx = e.clientX - r.left;
+    state.my = e.clientY - r.top;
+  };
+  canvas.onmouseleave = () => { state.mx = null; state.my = null; };
+  return state;
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   2. CONWAY'S GAME OF LIFE
+══════════════════════════════════════════════════════════════════════════ */
+registerSim('life', {
+  desc: "Conway's Game of Life — click to draw cells. Four simple rules produce endless complexity.",
+  controls: [
+    { label: 'Randomize', fn: (s,c) => randomizeLife(s,c) },
+    { label: 'Clear',     fn: (s,c) => clearLife(s) },
+    { label: 'Pause',     fn: (s,c) => { s.paused = !s.paused; } }
+  ],
+  init(canvas) { return initLife(canvas); },
+  resize(s, canvas) { return initLife(canvas); },
+  update(s) {
+    if (s.paused) return;
+    s.tick++;
+    if (s.tick % 3 !== 0) return;
+    const { grid, cols, rows } = s;
+    const next = new Uint8Array(cols * rows);
+    for (let y=0; y<rows; y++) {
+      for (let x=0; x<cols; x++) {
+        let n=0;
+        for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++) {
+          if (!dx&&!dy) continue;
+          const nx=(x+dx+cols)%cols, ny=(y+dy+rows)%rows;
+          n += grid[ny*cols+nx];
+        }
+        const alive = grid[y*cols+x];
+        next[y*cols+x] = alive ? (n===2||n===3?1:0) : (n===3?1:0);
+      }
+    }
+    s.grid = next;
+  },
+  draw(s, canvas) {
+    const ctx = canvas.getContext('2d');
+    const { grid, cols, rows, cell } = s;
+    ctx.fillStyle = '#0d0d14';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+    for (let y=0; y<rows; y++) {
+      for (let x=0; x<cols; x++) {
+        if (!grid[y*cols+x]) continue;
+        const age = s.age ? s.age[y*cols+x] : 1;
+        const t = Math.min(age/30,1);
+        const r = Math.round(100 + 24*t);
+        const g = Math.round(80  + 140*t);
+        const b2= Math.round(247 - 50*t);
+        ctx.fillStyle = `rgb(${r},${g},${b2})`;
+        ctx.fillRect(x*cell+1, y*cell+1, cell-1, cell-1);
+      }
+    }
+  }
+});
+
+function initLife(canvas) {
+  const cell = 10;
+  const cols = Math.floor(canvas.width/cell);
+  const rows = Math.floor(canvas.height/cell);
+  const s = { grid: new Uint8Array(cols*rows), cols, rows, cell, tick:0, paused:false, age: new Uint16Array(cols*rows) };
+  randomizeLife(s, canvas);
+  let drawing = false;
+  canvas.onmousedown = e => { drawing=true; paintLife(e,s,canvas); };
+  canvas.onmousemove = e => { if(drawing) paintLife(e,s,canvas); };
+  canvas.onmouseup = () => { drawing=false; };
+  return s;
+}
+
+function paintLife(e, s, canvas) {
+  const r = canvas.getBoundingClientRect();
+  const x = Math.floor((e.clientX-r.left)/s.cell);
+  const y = Math.floor((e.clientY-r.top)/s.cell);
+  for (let dy=-2;dy<=2;dy++) for (let dx=-2;dx<=2;dx++) {
+    const nx=(x+dx+s.cols)%s.cols, ny=(y+dy+s.rows)%s.rows;
+    s.grid[ny*s.cols+nx]=1;
+  }
+}
+
+function randomizeLife(s, canvas) {
+  for (let i=0;i<s.grid.length;i++) s.grid[i] = Math.random()<0.3?1:0;
+}
+function clearLife(s) { s.grid.fill(0); }
+
+/* ══════════════════════════════════════════════════════════════════════════
+   3. N-BODY GRAVITY
+══════════════════════════════════════════════════════════════════════════ */
+registerSim('gravity', {
+  desc: 'N-Body Gravity — particles attract each other under an inverse-square law. Click to add a burst.',
+  controls: [
+    { label: 'Reset', fn: (s,c) => Object.assign(s, initGravity(c)) },
+    { label: 'Add Burst', fn: (s,c) => addBurst(s, c.width/2, c.height/2) }
+  ],
+  init(canvas) { return initGravity(canvas); },
+  update(s, canvas) {
+    const { bodies, trail } = s;
+    const G = 120, softening = 20;
+    // store trail
+    for (const b of bodies) {
+      b.trail.push({x:b.x,y:b.y});
+      if (b.trail.length > 60) b.trail.shift();
+    }
+    for (let i=0;i<bodies.length;i++) {
+      let fx=0,fy=0;
+      for (let j=0;j<bodies.length;j++) {
+        if (i===j) continue;
+        const dx=bodies[j].x-bodies[i].x, dy=bodies[j].y-bodies[i].y;
+        const d2=dx*dx+dy*dy+softening*softening;
+        const f=G*bodies[i].m*bodies[j].m/(d2);
+        const d=Math.sqrt(d2);
+        fx+=f*dx/d; fy+=f*dy/d;
+      }
+      bodies[i].ax=fx/bodies[i].m;
+      bodies[i].ay=fy/bodies[i].m;
+    }
+    const W=canvas.width,H=canvas.height;
+    for (const b of bodies) {
+      b.vx+=b.ax*0.016; b.vy+=b.ay*0.016;
+      b.x+=b.vx; b.y+=b.vy;
+      // soft boundary bounce
+      if (b.x<0){b.x=0;b.vx*=-0.7;}
+      if (b.x>W){b.x=W;b.vx*=-0.7;}
+      if (b.y<0){b.y=0;b.vy*=-0.7;}
+      if (b.y>H){b.y=H;b.vy*=-0.7;}
+    }
+  },
+  draw(s, canvas) {
+    const ctx=canvas.getContext('2d');
+    ctx.fillStyle='rgba(13,13,20,0.18)';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+    for (const b of s.bodies) {
+      // trail
+      if (b.trail.length>1) {
+        ctx.beginPath();
+        ctx.moveTo(b.trail[0].x,b.trail[0].y);
+        for (let i=1;i<b.trail.length;i++) ctx.lineTo(b.trail[i].x,b.trail[i].y);
+        ctx.strokeStyle=b.color+'55';
+        ctx.lineWidth=1.2;
+        ctx.stroke();
+      }
+      // glow
+      const grd=ctx.createRadialGradient(b.x,b.y,0,b.x,b.y,b.r*3);
+      grd.addColorStop(0, b.color+'cc');
+      grd.addColorStop(1,'transparent');
+      ctx.beginPath();
+      ctx.arc(b.x,b.y,b.r*3,0,TAU);
+      ctx.fillStyle=grd;
+      ctx.fill();
+      // body
+      ctx.beginPath();
+      ctx.arc(b.x,b.y,b.r,0,TAU);
+      ctx.fillStyle=b.color;
+      ctx.fill();
+    }
+  }
+});
+
+function initGravity(canvas) {
+  const W=canvas.width,H=canvas.height;
+  const s={ bodies:[] };
+  addBurst(s,W/2,H/2,8);
+  canvas.onclick=e=>{
+    const r=canvas.getBoundingClientRect();
+    addBurst(s,e.clientX-r.left,e.clientY-r.top,5);
+  };
+  return s;
+}
+
+function addBurst(s,cx,cy,n=6){
+  const palette=['#ff6b9d','#ffd93d','#6bcb77','#4fc3f7','#a29bfe','#fd7014','#e17055'];
+  for(let i=0;i<(n||6);i++){
+    const angle=rnd(0,TAU), spd=rnd(0.5,2.5);
+    s.bodies.push({
+      x:cx+rnd(-30,30), y:cy+rnd(-30,30),
+      vx:Math.cos(angle)*spd, vy:Math.sin(angle)*spd,
+      ax:0,ay:0,
+      m:rnd(4,14),
+      r:rnd(3,7),
+      color:palette[Math.floor(Math.random()*palette.length)],
+      trail:[]
+    });
+  }
+  // cap at 60 bodies
+  while(s.bodies.length>60) s.bodies.shift();
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   4. WAVE INTERFERENCE
+══════════════════════════════════════════════════════════════════════════ */
+registerSim('waves', {
+  desc: 'Wave Interference — multiple wave sources create interference patterns. Click to add a source.',
+  controls: [
+    { label: 'Reset', fn: (s,c) => Object.assign(s, initWaves(c)) },
+    { label: '+ Source', fn: (s,c) => { addWaveSource(s,rnd(0.2,0.8)*c.width,rnd(0.2,0.8)*c.height); } }
+  ],
+  init(canvas) { return initWaves(canvas); },
+  update(s) { s.t += 0.05; },
+  draw(s, canvas) {
+    const ctx=canvas.getContext('2d');
+    const W=canvas.width,H=canvas.height;
+    const img=ctx.createImageData(W,H);
+    const d=img.data;
+    const { sources, t } = s;
+    const step=2; // pixel step for performance
+    for(let py=0;py<H;py+=step){
+      for(let px=0;px<W;px+=step){
+        let val=0;
+        for(const src of sources){
+          const dx=px-src.x,dy=py-src.y;
+          const dist=Math.sqrt(dx*dx+dy*dy);
+          val+=Math.sin(dist*0.06-t*src.freq)*Math.exp(-dist*0.003);
+        }
+        val/=sources.length;
+        const v=Math.floor((val+1)/2*255);
+        for(let sy=0;sy<step&&py+sy<H;sy++){
+          for(let sx=0;sx<step&&px+sx<W;sx++){
+            const idx=((py+sy)*W+(px+sx))*4;
+            // color map: cool colors
+            d[idx+0]=Math.floor(v*0.2);
+            d[idx+1]=Math.floor(v*0.6);
+            d[idx+2]=v;
+            d[idx+3]=255;
+          }
+        }
+      }
+    }
+    ctx.putImageData(img,0,0);
+    // draw source markers
+    for(const src of sources){
+      ctx.beginPath();
+      ctx.arc(src.x,src.y,6,0,TAU);
+      ctx.fillStyle='rgba(255,255,255,0.8)';
+      ctx.fill();
+    }
+  }
+});
+
+function initWaves(canvas) {
+  const W=canvas.width,H=canvas.height;
+  const s={ sources:[], t:0 };
+  addWaveSource(s,W*0.35,H*0.5);
+  addWaveSource(s,W*0.65,H*0.5);
+  canvas.onclick=e=>{
+    const r=canvas.getBoundingClientRect();
+    addWaveSource(s,e.clientX-r.left,e.clientY-r.top);
+  };
+  return s;
+}
+
+function addWaveSource(s,x,y){
+  s.sources.push({x,y,freq:rnd(0.8,1.5)});
+  if(s.sources.length>6) s.sources.shift();
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   5. DOUBLE PENDULUM
+══════════════════════════════════════════════════════════════════════════ */
+registerSim('pendulum', {
+  desc: 'Double Pendulum — a classic chaotic system. Tiny differences in starting angle diverge exponentially.',
+  controls: [
+    { label: 'Reset', fn: (s,c) => Object.assign(s, initPendulum(c)) },
+    { label: '+ Ghost', fn: (s,c) => addGhost(s) }
+  ],
+  init(canvas) { return initPendulum(canvas); },
+  update(s, canvas) {
+    const g=9.81, dt=0.04;
+    for(const p of s.pendulums) stepPendulum(p,g,dt);
+  },
+  draw(s, canvas) {
+    const ctx=canvas.getContext('2d');
+    const W=canvas.width,H=canvas.height;
+    const ox=W/2, oy=H*0.28;
+    ctx.fillStyle='rgba(13,13,20,0.22)';
+    ctx.fillRect(0,0,W,H);
+
+    for(const p of s.pendulums){
+      // positions
+      const x1=ox+p.L1*Math.sin(p.a1)*p.scale;
+      const y1=oy+p.L1*Math.cos(p.a1)*p.scale;
+      const x2=x1+p.L2*Math.sin(p.a2)*p.scale;
+      const y2=y1+p.L2*Math.cos(p.a2)*p.scale;
+
+      // trail
+      p.trail.push({x:x2,y:y2});
+      if(p.trail.length>400) p.trail.shift();
+      if(p.trail.length>1){
+        ctx.beginPath();
+        ctx.moveTo(p.trail[0].x,p.trail[0].y);
+        for(let i=1;i<p.trail.length;i++){
+          ctx.lineTo(p.trail[i].x,p.trail[i].y);
+        }
+        ctx.strokeStyle=p.color+'88';
+        ctx.lineWidth=1.2;
+        ctx.stroke();
+      }
+
+      // rods
+      ctx.strokeStyle=p.color;
+      ctx.lineWidth=2;
+      ctx.beginPath(); ctx.moveTo(ox,oy); ctx.lineTo(x1,y1); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
+
+      // bobs
+      for(const [bx,by,br] of [[x1,y1,8],[x2,y2,6]]){
+        ctx.beginPath();
+        ctx.arc(bx,by,br,0,TAU);
+        ctx.fillStyle=p.color;
+        ctx.fill();
+        ctx.strokeStyle='rgba(255,255,255,0.3)';
+        ctx.lineWidth=1;
+        ctx.stroke();
+      }
+    }
+
+    // pivot
+    ctx.beginPath();
+    ctx.arc(ox,oy,5,0,TAU);
+    ctx.fillStyle='#aaa';
+    ctx.fill();
+  }
+});
+
+function initPendulum(canvas) {
+  const s={ pendulums:[] };
+  const scale=Math.min(canvas.width,canvas.height)*0.0028;
+  addGhostWith(s, Math.PI*0.7, Math.PI*0.5, '#7c6af7', scale);
+  return s;
+}
+
+function addGhost(s){
+  const colors=['#4fc3f7','#ffd93d','#6bcb77','#ff6b9d','#fd7014'];
+  const base=s.pendulums[0];
+  const offset=0.001+Math.random()*0.003;
+  addGhostWith(s, base.a1+offset, base.a2+offset,
+    colors[s.pendulums.length%colors.length], base.scale);
+  if(s.pendulums.length>5) s.pendulums.shift();
+}
+
+function addGhostWith(s, a1, a2, color, scale){
+  s.pendulums.push({
+    a1, a2, w1:0, w2:0,
+    L1:100, L2:100,
+    m1:10, m2:10,
+    scale: scale||1,
+    color,
+    trail:[]
+  });
+}
+
+function stepPendulum(p,g,dt){
+  const {a1,a2,w1,w2,L1,L2,m1,m2}=p;
+  const da=a1-a2;
+  const D=2*m1+(m2-m2*Math.cos(2*da));
+  const aa1=(-g*(2*m1+m2)*Math.sin(a1)-m2*g*Math.sin(a1-2*a2)
+             -2*Math.sin(da)*m2*(w2*w2*L2+w1*w1*L1*Math.cos(da)))/(L1*D);
+  const aa2=(2*Math.sin(da)*(w1*w1*L1*(m1+m2)+g*(m1+m2)*Math.cos(a1)+w2*w2*L2*m2*Math.cos(da)))/(L2*D);
+  p.w1+=aa1*dt; p.w2+=aa2*dt;
+  p.a1+=p.w1*dt; p.a2+=p.w2*dt;
+  // damping
+  p.w1*=0.9998; p.w2*=0.9998;
+}
+
+/* ─── Boot ───────────────────────────────────────────────────────────────── */
+startSim('boids');
+</script>
+</body>
+</html>
